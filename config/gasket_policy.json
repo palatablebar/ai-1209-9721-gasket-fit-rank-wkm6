@@ -1,0 +1,13 @@
+{
+  "version_id": "v1.0.0",
+  "learning_rate": 0.08,
+  "lr_decay": 0.02,
+  "max_grad_norm": 2.5,
+  "min_scale_floor": 0.000001,
+  "late_grace_ms": 15000,
+  "drift_z_threshold": 4.5,
+  "shore_tail_min": 78.0,
+  "wind_tail_min_kpa": 4.2,
+  "max_compression_set_pct": 48.0,
+  "initial_weights": [0.45, -0.35, 0.30, 0.25]
+}
