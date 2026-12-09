@@ -58,7 +58,7 @@ class TestHttpApi(unittest.TestCase):
         self.assertEqual(st_h, 200)
         self.assertEqual(body_h["status"], "ok")
         self.assertEqual(st_r, 200)
-        self.assertEqual(len(body_r["routes"]), 6)
+        self.assertEqual(len(body_r["routes"]), 9)
 
     def test_post_batches_and_get_state_and_audit(self) -> None:
         st, rep = dispatch_request("POST", "/api/v1/gasket/batches", _sample_batch_payload(), self.svc)
@@ -98,6 +98,47 @@ class TestHttpApi(unittest.TestCase):
         st, body = dispatch_request("POST", "/api/v1/gasket/policies/rollback", {}, self.svc)
         self.assertEqual(st, 400)
         self.assertEqual(body["error"], "bad_request")
+
+    def test_slot_registration_sharing_and_alert_routes(self) -> None:
+        st, slot_a = dispatch_request(
+            "POST",
+            "/api/v1/gasket/slots",
+            {
+                "slot_id": "slot-scarce",
+                "profile_family": "EPDM-A",
+                "wind_zone": "WZ1",
+                "native_healthy_count": 2,
+            },
+            self.svc,
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(slot_a["slot_id"], "slot-scarce")
+        dispatch_request(
+            "POST",
+            "/api/v1/gasket/slots",
+            {
+                "slot_id": "slot-rich",
+                "profile_family": "EPDM-A",
+                "wind_zone": "WZ1",
+                "native_healthy_count": 12,
+            },
+            self.svc,
+        )
+
+        st_sh, sharing = dispatch_request(
+            "GET", "/api/v1/gasket/sharing?target_slot_id=slot-scarce", None, self.svc
+        )
+        self.assertEqual(st_sh, 200)
+        self.assertTrue(sharing["approved"])
+        self.assertEqual(sharing["donor_slot_ids"], ["slot-rich"])
+
+        st_bad, bad = dispatch_request("GET", "/api/v1/gasket/sharing", None, self.svc)
+        self.assertEqual(st_bad, 400)
+        self.assertEqual(bad["error"], "bad_request")
+
+        st_al, alerts = dispatch_request("GET", "/api/v1/gasket/alerts", None, self.svc)
+        self.assertEqual(st_al, 200)
+        self.assertEqual(alerts["alerts"], [])
 
     def test_ephemeral_port_http_server_smoke(self) -> None:
         server = create_http_server(host="127.0.0.1", port=0, db_path=":memory:")

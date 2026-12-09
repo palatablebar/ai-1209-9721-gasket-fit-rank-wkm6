@@ -9,5 +9,8 @@
   "shore_tail_min": 78.0,
   "wind_tail_min_kpa": 4.2,
   "max_compression_set_pct": 48.0,
-  "initial_weights": [0.45, -0.35, 0.30, 0.25]
+  "initial_weights": [0.45, -0.35, 0.30, 0.25],
+  "share_min_healthy_samples": 8,
+  "share_max_group_slots": 3,
+  "share_max_borrow_ratio": 1.0
 }

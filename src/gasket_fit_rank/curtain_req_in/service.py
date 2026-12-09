@@ -65,6 +65,8 @@ class CurtainReqInService:
             p_id = str(item.get("profile_id", "")).strip()
             if not q_id or not p_id:
                 raise ValueError(f"candidate at index {idx} requires query_id and profile_id")
+            slot_id = str(item.get("slot_id", "")).strip()
+            origin_slot_id = str(item.get("origin_slot_id", "")).strip()
             candidates.append(
                 GasketCandidate(
                     query_id=q_id,
@@ -77,6 +79,9 @@ class CurtainReqInService:
                     fit_relevance=float(item.get("fit_relevance", 0.0)),
                     shard_id=str(item.get("shard_id", shard_id)).strip() or shard_id,
                     is_padding=bool(item.get("is_padding", False)),
+                    slot_id=slot_id,
+                    origin_slot_id=origin_slot_id,
+                    is_borrowed=bool(item.get("is_borrowed", False)),
                 )
             )
         return CurtainQueryBatch(

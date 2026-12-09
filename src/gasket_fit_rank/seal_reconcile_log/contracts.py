@@ -37,6 +37,10 @@ class PipelineRunReport:
     gate_decision: str
     conservation: ConservationCheck
     reasons: tuple[str, ...] = field(default_factory=tuple)
+    share_group_id: str = ""
+    target_slot_id: str = ""
+    borrowed_count: int = 0
+    constant_channels: tuple[bool, bool, bool, bool] = (False, False, False, False)
 
     def to_dict(self) -> dict:
         """Convert report to a JSON-serializable dictionary."""
@@ -54,6 +58,10 @@ class PipelineRunReport:
             "new_weights": [round(x, 12) for x in self.new_weights],
             "gate_decision": self.gate_decision,
             "reasons": list(self.reasons),
+            "share_group_id": self.share_group_id,
+            "target_slot_id": self.target_slot_id,
+            "borrowed_count": self.borrowed_count,
+            "constant_channels": list(self.constant_channels),
             "conservation": {
                 "total_received": self.conservation.total_received,
                 "window_rejected": self.conservation.window_rejected,

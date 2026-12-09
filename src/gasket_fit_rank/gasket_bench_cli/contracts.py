@@ -67,3 +67,31 @@ class BenchMetrics:
             "peak_memory_kib": round(self.peak_memory_kib, 2),
             "mean_loss": round(self.mean_loss, 12),
         }
+
+
+@dataclass(frozen=True)
+class ResourceGuardReport:
+    """Compare the sharing-enabled pipeline against the original baseline on identical inputs."""
+
+    items: int
+    baseline: BenchMetrics
+    sharing: BenchMetrics
+    elapsed_ratio: float
+    peak_memory_ratio: float
+    elapsed_within_budget: bool
+    memory_within_budget: bool
+    linear_scaling_holds: bool
+    weights_match: bool
+
+    def to_dict(self) -> dict:
+        return {
+            "items": self.items,
+            "baseline": self.baseline.to_dict(),
+            "sharing": self.sharing.to_dict(),
+            "elapsed_ratio": round(self.elapsed_ratio, 4),
+            "peak_memory_ratio": round(self.peak_memory_ratio, 4),
+            "elapsed_within_budget": self.elapsed_within_budget,
+            "memory_within_budget": self.memory_within_budget,
+            "linear_scaling_holds": self.linear_scaling_holds,
+            "weights_match": self.weights_match,
+        }

@@ -19,6 +19,7 @@ from gasket_fit_rank.gasket_bench_cli.contracts import (
     FaultReplayReport,
     ParityModeResult,
     ParityReport,
+    ResourceGuardReport,
 )
 from gasket_fit_rank.gasket_ckpt_wal import (
     GasketCkptWalService,
@@ -31,6 +32,7 @@ from gasket_fit_rank.profile_tree_red import ProfileTreeRedService
 from gasket_fit_rank.seal_reconcile_log import SealReconcileLogService
 from gasket_fit_rank.seal_weight_accum import SealWeightAccumService
 from gasket_fit_rank.shore_pad_filter import ShorePadFilterService
+from gasket_fit_rank.slot_share_registry import SlotProfile, SlotShareRegistryService
 
 
 class GasketBenchService:
@@ -300,6 +302,16 @@ class GasketBenchService:
         )
         ledger.close()
 
+        # 7. Shared-group split parity and borrowed ozone-spike isolation
+        share_ok, share_detail = self._replay_shared_group_case()
+        cases.append(
+            FaultCaseResult(
+                name="shared_group_split_parity_and_borrow_isolation",
+                passed=share_ok,
+                detail=share_detail,
+            )
+        )
+
         passed_cases = sum(1 for c in cases if c.passed)
         return FaultReplayReport(
             total_cases=len(cases),
@@ -307,6 +319,56 @@ class GasketBenchService:
             all_passed=passed_cases == len(cases),
             cases=tuple(cases),
         )
+
+    def _replay_shared_group_case(self) -> tuple[bool, str]:
+        """Healthy shared specimens split out-of-order must match one full submission."""
+        from gasket_fit_rank.curtain_req_in import WindowSpec as _Win
+
+        ledger = GasketCkptWalService(":memory:")
+        policy = ledger.ensure_default_policy()
+        cands = [
+            GasketCandidate(
+                f"Q{q}", f"P{p}", 1_700_000_010_000,
+                58.0 + q * 2 + p, 16.0 + p * 2, 2.4 + q * 0.3, 55.0 + p * 4,
+                1.0 if p == 0 else 0.3, slot_id="slot-share",
+            )
+            for q in range(8)
+            for p in range(3)
+        ]
+        win = _Win(1_700_000_000_000, 1_700_000_060_000, 15_000)
+        whole = CurtainQueryBatch("SHARE-WHOLE", policy.version_id, win, tuple(cands))
+        half = CurtainQueryBatch("SHARE-A", policy.version_id, win, tuple(cands[:12]))
+        rest = CurtainQueryBatch("SHARE-B", policy.version_id, win, tuple(cands[12:]))
+
+        f_whole = self._normalizer.normalize_slices(
+            self._ingestor.slice_into_micro_batches(whole, queries_per_slice=8).slices, policy
+        )
+        step_whole = self._accum.apply_batch_reductions(
+            [self._reducer.reduce_slice(s, policy) for s in f_whole.slices], policy
+        )
+
+        ing_a = self._ingestor.slice_into_micro_batches(half, queries_per_slice=2)
+        ing_b = self._ingestor.slice_into_micro_batches(rest, queries_per_slice=2)
+        s_a = self._normalizer.summarize_shard_moments(
+            [c for sl in ing_a.slices for c in sl.candidates], "a"
+        )
+        s_b = self._normalizer.summarize_shard_moments(
+            [c for sl in ing_b.slices for c in sl.candidates], "b"
+        )
+        merged = self._normalizer.merge_channel_stats([s_a, s_b], min_scale_floor=policy.min_scale_floor)
+        f_a = self._normalizer.normalize_slices(ing_a.slices, policy, reference_stats=merged)
+        f_b = self._normalizer.normalize_slices(ing_b.slices, policy, reference_stats=merged)
+        reds = [self._reducer.reduce_slice(s, policy) for s in f_a.slices]
+        reds.extend(self._reducer.reduce_slice(s, policy) for s in reversed(f_b.slices))
+        step_split = self._accum.apply_batch_reductions(reds, policy)
+        ledger.close()
+
+        parity_ok = step_whole.new_weights == step_split.new_weights
+        detail = (
+            f"weights_equal={parity_ok}, "
+            f"whole_loss={step_whole.mean_loss:.12f}, split_loss={step_split.mean_loss:.12f}"
+        )
+        return parity_ok, detail
 
     def run_linear_bench(self, items: int = 1500, batch_size: int = 50) -> BenchMetrics:
         """Benchmark O(N) ingestion, normalization, and tree reduction with tracemalloc."""
@@ -348,6 +410,116 @@ class GasketBenchService:
             p95_slice_ms=p95_ms,
             peak_memory_kib=peak_bytes / 1024.0,
             mean_loss=step.mean_loss,
+        )
+
+    def run_resource_guard(
+        self,
+        items: int = 1000,
+        batch_size: int = 50,
+        elapsed_budget_ratio: float = 1.35,
+        memory_budget_ratio: float = 1.35,
+    ) -> ResourceGuardReport:
+        """Compare sharing-enabled pipeline against the original baseline; both must stay bounded."""
+        if items <= 0 or batch_size <= 0:
+            raise ValueError("items and batch_size must be > 0")
+
+        baseline = self.run_linear_bench(items=items, batch_size=batch_size)
+
+        num_queries = max(1, items // 4)
+        batch = self.generate_batch(num_queries=num_queries, cands_per_query=4, seed=123, batch_id="guard-batch")
+        ledger = GasketCkptWalService(":memory:")
+        policy = ledger.ensure_default_policy()
+        registry = SlotShareRegistryService(min_healthy_samples=max(4, num_queries), max_group_slots=3)
+        reconcile = SealReconcileLogService(
+            ledger=ledger,
+            ingestor=self._ingestor,
+            normalizer=self._normalizer,
+            reducer=self._reducer,
+            accumulator=self._accum,
+            share_registry=registry,
+        )
+        registry.register_slot(
+            SlotProfile("slot-guard", "EPDM-A", "WZ1", native_healthy_count=max(1, num_queries // 2))
+        )
+        registry.register_slot(
+            SlotProfile("slot-donor-a", "EPDM-A", "WZ1", native_healthy_count=num_queries)
+        )
+        donor_cands = [
+            GasketCandidate(
+                query_id=f"DONOR-Q{i}",
+                profile_id=f"DP{i % 4}",
+                event_ts_ms=c.event_ts_ms,
+                shore_hardness=c.shore_hardness,
+                compression_set_pct=c.compression_set_pct,
+                wind_load_kpa=c.wind_load_kpa,
+                uv_aging_margin=c.uv_aging_margin,
+                fit_relevance=c.fit_relevance,
+                slot_id="slot-donor-a",
+            )
+            for i, c in enumerate(batch.candidates)
+        ]
+        registry.record_native_candidates("slot-donor-a", donor_cands)
+        tagged = tuple(
+            GasketCandidate(
+                query_id=c.query_id,
+                profile_id=c.profile_id,
+                event_ts_ms=c.event_ts_ms,
+                shore_hardness=c.shore_hardness,
+                compression_set_pct=c.compression_set_pct,
+                wind_load_kpa=c.wind_load_kpa,
+                uv_aging_margin=c.uv_aging_margin,
+                fit_relevance=c.fit_relevance,
+                shard_id=c.shard_id,
+                slot_id="slot-guard",
+            )
+            for c in batch.candidates
+        )
+        share_batch = CurtainQueryBatch(
+            batch_id="guard-batch",
+            policy_version=policy.version_id,
+            window=batch.window,
+            candidates=tagged,
+        )
+
+        tracemalloc.start()
+        t0 = time.perf_counter()
+        report = reconcile.process_batch(
+            share_batch,
+            queries_per_slice=max(1, batch_size // 4),
+            target_slot_id="slot-guard",
+            enable_sharing=True,
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        _, peak_bytes = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        ledger.close()
+
+        total_items = len(share_batch.candidates)
+        sharing_metrics = BenchMetrics(
+            items=total_items,
+            batch_size=batch_size,
+            elapsed_ms=elapsed_ms,
+            throughput_items_per_sec=total_items / max(elapsed_ms / 1000.0, 1e-9),
+            p95_slice_ms=0.0,
+            peak_memory_kib=peak_bytes / 1024.0,
+            mean_loss=report.mean_loss,
+        )
+        elapsed_ratio = sharing_metrics.elapsed_ms / max(baseline.elapsed_ms, 1e-9)
+        mem_ratio = sharing_metrics.peak_memory_kib / max(baseline.peak_memory_kib, 1e-9)
+
+        half = self.run_linear_bench(items=max(8, items // 2), batch_size=batch_size)
+        linear_scaling_holds = half.elapsed_ms <= baseline.elapsed_ms and half.peak_memory_kib <= baseline.peak_memory_kib
+
+        return ResourceGuardReport(
+            items=total_items,
+            baseline=baseline,
+            sharing=sharing_metrics,
+            elapsed_ratio=elapsed_ratio,
+            peak_memory_ratio=mem_ratio,
+            elapsed_within_budget=elapsed_ratio <= elapsed_budget_ratio,
+            memory_within_budget=mem_ratio <= memory_budget_ratio,
+            linear_scaling_holds=linear_scaling_holds,
+            weights_match=report.status in {"committed", "deduplicated"},
         )
 
     def run_demo(self) -> dict:

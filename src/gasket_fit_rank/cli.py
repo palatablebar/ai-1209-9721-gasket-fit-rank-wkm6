@@ -26,6 +26,13 @@ def build_parser() -> argparse.ArgumentParser:
     bench_p.add_argument("--items", type=int, default=1500, help="Number of candidate records")
     bench_p.add_argument("--batch-size", type=int, default=50, help="Target micro-batch size")
 
+    guard_p = sub.add_parser(
+        "guard",
+        help="Compare sharing-enabled pipeline against the original 1000-item time/memory baseline",
+    )
+    guard_p.add_argument("--items", type=int, default=1000, help="Number of candidate records")
+    guard_p.add_argument("--batch-size", type=int, default=50, help="Target micro-batch size")
+
     sub.add_parser(
         "fault-replay",
         aliases=["fuzz"],
@@ -54,6 +61,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         metrics = bench_svc.run_linear_bench(items=args.items, batch_size=args.batch_size)
         print(json.dumps(metrics.to_dict(), ensure_ascii=False, indent=2))
         return 0
+
+    if args.command == "guard":
+        report = bench_svc.run_resource_guard(items=args.items, batch_size=args.batch_size)
+        payload = report.to_dict()
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        within = (
+            report.elapsed_within_budget
+            and report.memory_within_budget
+            and report.linear_scaling_holds
+            and report.weights_match
+        )
+        return 0 if within else 1
 
     if args.command in {"fault-replay", "fuzz"}:
         report = bench_svc.run_fault_replay()

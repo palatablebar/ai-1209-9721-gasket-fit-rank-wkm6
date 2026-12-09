@@ -14,6 +14,7 @@ from gasket_fit_rank.gasket_ckpt_wal import (
     StalePolicyError,
 )
 from gasket_fit_rank.seal_reconcile_log import SealReconcileLogService
+from gasket_fit_rank.slot_share_registry import SlotProfile, SlotShareRegistryService
 
 ROUTES = (
     {"method": "GET", "path": "/healthz", "description": "Service and WAL ledger health probe"},
@@ -22,7 +23,16 @@ ROUTES = (
     {"method": "POST", "path": "/api/v1/gasket/batches", "description": "Submit gasket profile batch for ranking update"},
     {"method": "POST", "path": "/api/v1/gasket/policies/rollback", "description": "Roll back active policy version and freeze stale checkpoints"},
     {"method": "GET", "path": "/api/v1/gasket/audit", "description": "Fetch reconciliation summary and audit journal entries"},
+    {"method": "POST", "path": "/api/v1/gasket/slots", "description": "Register a profile-notch slot for system-adjudicated sharing"},
+    {"method": "GET", "path": "/api/v1/gasket/sharing", "description": "Adjudicate and inspect the sharing group of a target slot"},
+    {"method": "GET", "path": "/api/v1/gasket/alerts", "description": "List per-slot aging alerts and their refresh status"},
 )
+
+
+def _require_registry(service: SealReconcileLogService) -> SlotShareRegistryService:
+    if service.share_registry is None:
+        service.share_registry = SlotShareRegistryService()
+    return service.share_registry
 
 
 def dispatch_request(
@@ -74,14 +84,72 @@ def dispatch_request(
             expected_rev = body.get("expected_revision")
             if expected_rev is not None:
                 expected_rev = int(expected_rev)
+            target_slot = str(body.get("target_slot_id", "")).strip() or None
+            enable_sharing = bool(body.get("enable_sharing", False))
             report = service.process_batch(
                 batch,
                 queries_per_slice=queries_per_slice,
                 pad_candidates_per_query=pad_per_query,
                 expected_revision=expected_rev,
                 step_index=step_index,
+                target_slot_id=target_slot,
+                enable_sharing=enable_sharing,
             )
             return 200, report.to_dict()
+
+        if verb == "POST" and path == "/api/v1/gasket/slots":
+            registry = _require_registry(service)
+            body = payload or {}
+            profile = SlotProfile(
+                slot_id=str(body.get("slot_id", "")).strip(),
+                profile_family=str(body.get("profile_family", "")).strip(),
+                wind_zone=str(body.get("wind_zone", "")).strip(),
+                native_healthy_count=int(body.get("native_healthy_count", 0)),
+            )
+            registry.register_slot(profile)
+            return 200, {
+                "slot_id": profile.slot_id,
+                "profile_family": profile.profile_family,
+                "wind_zone": profile.wind_zone,
+                "native_healthy_count": profile.native_healthy_count,
+            }
+
+        if verb == "GET" and path == "/api/v1/gasket/sharing":
+            registry = _require_registry(service)
+            query = dict(q.split("=", 1) for q in parsed.query.split("&") if "=" in q)
+            target_slot = (query.get("target_slot_id") or "").strip()
+            if not target_slot:
+                return 400, {"error": "bad_request", "detail": "target_slot_id is required"}
+            decision = registry.adjudicate_sharing(target_slot)
+            return 200, {
+                "target_slot_id": decision.target_slot_id,
+                "approved": decision.approved,
+                "group_id": decision.group_id,
+                "donor_slot_ids": list(decision.donor_slot_ids),
+                "borrowed_count": decision.borrowed_count,
+                "reasons": list(decision.reasons),
+            }
+
+        if verb == "GET" and path == "/api/v1/gasket/alerts":
+            registry = _require_registry(service)
+            query = dict(q.split("=", 1) for q in parsed.query.split("&") if "=" in q)
+            slot_filter = (query.get("slot_id") or "").strip() or None
+            active_only = query.get("active_only", "").lower() in {"1", "true", "yes"}
+            alerts = registry.list_alerts(slot_id=slot_filter, active_only=active_only)
+            return 200, {
+                "alerts": [
+                    {
+                        "alert_id": a.alert_id,
+                        "slot_id": a.slot_id,
+                        "reason": a.reason,
+                        "severity": a.severity,
+                        "created_revision": a.created_revision,
+                        "status": a.status,
+                        "refreshed_revision": a.refreshed_revision,
+                    }
+                    for a in alerts
+                ]
+            }
 
         if verb == "POST" and path == "/api/v1/gasket/policies/rollback":
             body = payload or {}
@@ -167,5 +235,5 @@ def create_http_server(
     """Create a configured ThreadingHTTPServer bound to the given address and WAL DB."""
     resolved_db = db_path or os.environ.get("GASKET_DB_PATH", ":memory:")
     ledger = GasketCkptWalService(resolved_db)
-    service = SealReconcileLogService(ledger=ledger)
+    service = SealReconcileLogService(ledger=ledger, share_registry=SlotShareRegistryService())
     return GasketThreadingServer((host, port), service)

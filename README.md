@@ -10,7 +10,8 @@
 - `src/gasket_fit_rank/shore_pad_filter/`：邵氏硬度与压缩变形指标归一化、缺失哨兵/非有限值隔离及填充槽位零掩码
 - `src/gasket_fit_rank/profile_tree_red/`：跨截面分片与微批的规范键排序成对二叉树确定性归约
 - `src/gasket_fit_rank/seal_weight_accum/`：列表级平稳归一化排序梯度累积、L2 范数裁剪与分版本学习率衰减
-- `src/gasket_fit_rank/weather_drift_gate/`：耐候老化漂移隔离、高压/高硬度长尾样本保真与排序权重发布门控
+- `src/gasket_fit_rank/weather_drift_gate/`：耐候老化漂移隔离、高压/高硬度长尾样本保真与排序权重发布门控（借用样本臭氧脆化仅隔离、不计入本槽隔离率）
+- `src/gasket_fit_rank/slot_share_registry/`：异形槽口跨槽口共享组系统裁定、确定性借样、来源标记、槽口预警状态机与本槽口单飞重试锁
 - `src/gasket_fit_rank/gasket_ckpt_wal/`：SQLite WAL 选配规则版本账本、检查点快照、幂等提交与乐观锁回滚/撤回
 - `src/gasket_fit_rank/seal_reconcile_log/`：批前后守恒对账摘要、流水线编排与可观测审计日志
 - `src/gasket_fit_rank/gasket_bench_cli/`：五态等价对拍验证器（逐条/微批/整批/乱序/分片）、故障回放与线性 `tracemalloc` 基准
@@ -28,6 +29,9 @@ PYTHONPATH=src python3 -m gasket_fit_rank.cli demo
 
 # 运行线性基准测试
 PYTHONPATH=src python3 -m gasket_fit_rank.cli bench --items 1500 --batch-size 50
+
+# 运行千件资源守卫（共享路径对比原路径的耗时/内存/线性度预算）
+PYTHONPATH=src python3 -m gasket_fit_rank.cli guard --items 1000 --batch-size 50
 
 # 运行五态等价与异常故障回放
 PYTHONPATH=src python3 -m gasket_fit_rank.cli fault-replay

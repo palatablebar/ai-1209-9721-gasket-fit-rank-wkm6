@@ -38,26 +38,45 @@ class WeatherDriftGateService:
         candidates: Sequence[NormalizedCandidate],
     ) -> tuple[list[str], list[str], float, float, int]:
         """Classify valid candidates into aging spikes vs preserved high-wind tail profiles."""
-        quarantined: list[str] = []
-        preserved_tail: list[str] = []
+        quarantined, _, _, _, _ = self.inspect_candidates_by_origin(candidates)
         comp_sum = 0.0
         uv_sum = 0.0
         valid_n = 0
-
         for cand in candidates:
             if cand.is_padding or cand.mask <= 0.0:
                 continue
             valid_n += 1
             comp_sum += cand.raw_features[1]
             uv_sum += cand.raw_features[3]
-            if self._is_aging_spike(cand):
-                quarantined.append(f"{cand.query_id}:{cand.profile_id}")
-            elif self._is_coastal_high_wind_tail(cand):
-                preserved_tail.append(f"{cand.query_id}:{cand.profile_id}")
-
         mean_comp = comp_sum / valid_n if valid_n > 0 else 0.0
         mean_uv = uv_sum / valid_n if valid_n > 0 else 0.0
-        return quarantined, preserved_tail, mean_comp, mean_uv, valid_n
+        return quarantined, [], mean_comp, mean_uv, valid_n
+
+    def inspect_candidates_by_origin(
+        self,
+        candidates: Sequence[NormalizedCandidate],
+    ) -> tuple[list[str], list[str], list[str], list[str], int]:
+        """Split aging-spike classification by native vs borrowed specimen provenance."""
+        quarantined: list[str] = []
+        borrowed_quarantined: list[str] = []
+        preserved_tail: list[str] = []
+        native_n = 0
+        borrowed_n = 0
+        for cand in candidates:
+            if cand.is_padding or cand.mask <= 0.0:
+                continue
+            label = f"{cand.query_id}:{cand.profile_id}"
+            if cand.is_borrowed:
+                borrowed_n += 1
+            else:
+                native_n += 1
+            if self._is_aging_spike(cand):
+                quarantined.append(label)
+                if cand.is_borrowed:
+                    borrowed_quarantined.append(label)
+            elif self._is_coastal_high_wind_tail(cand):
+                preserved_tail.append(label)
+        return quarantined, borrowed_quarantined, preserved_tail, [], native_n + borrowed_n
 
     def evaluate_gate(
         self,
@@ -76,12 +95,29 @@ class WeatherDriftGateService:
             )
 
         all_cands = [c for sl in filtered_batch.slices for c in sl.candidates]
-        quarantined, preserved_tail, mean_comp, mean_uv, valid_n = self.inspect_candidates(all_cands)
+        quarantined, borrowed_quarantined, preserved_tail, _, valid_n = self.inspect_candidates_by_origin(all_cands)
+        native_n = sum(
+            1
+            for sl in filtered_batch.slices
+            for c in sl.candidates
+            if not c.is_padding and c.mask > 0.0 and not c.is_borrowed
+        )
+        borrowed_n = valid_n - native_n
+        native_quarantined = [q for q in quarantined if q not in set(borrowed_quarantined)]
+        native_spike_count = len(native_quarantined)
+
+        comp_sum = sum(c.raw_features[1] for c in all_cands if not c.is_padding and c.mask > 0.0)
+        uv_sum = sum(c.raw_features[3] for c in all_cands if not c.is_padding and c.mask > 0.0)
+        mean_comp = comp_sum / valid_n if valid_n > 0 else 0.0
+        mean_uv = uv_sum / valid_n if valid_n > 0 else 0.0
 
         delta_sq = sum(
             (update_step.new_weights[i] - update_step.prev_weights[i]) ** 2 for i in range(4)
         )
         weight_delta_l2 = math.sqrt(delta_sq)
+        # The blocking ratio is driven only by the slot's own specimens. A borrowed donor's
+        # ozone brittleness is isolated from the fit but never raises a false block here.
+        native_quarantine_ratio = native_spike_count / native_n if native_n > 0 else 0.0
         quarantine_ratio = len(quarantined) / valid_n if valid_n > 0 else 0.0
         tail_downweight = 0.75 if preserved_tail else 1.0
 
@@ -94,7 +130,7 @@ class WeatherDriftGateService:
             decision = "noop_all_padding"
             reasons.append("no_active_queries_to_update")
         else:
-            if quarantine_ratio > self._thresholds.max_quarantine_ratio:
+            if native_quarantine_ratio > self._thresholds.max_quarantine_ratio:
                 allow_commit = False
                 decision = "quarantine_block"
                 reasons.append("excessive_weather_aging_spikes")
@@ -106,6 +142,8 @@ class WeatherDriftGateService:
                 allow_commit = False
                 decision = "parity_mismatch_block"
                 reasons.append("cross_batch_parity_drift")
+            if borrowed_quarantined:
+                reasons.append("borrowed_ozone_spike_isolated")
             if allow_commit and preserved_tail:
                 decision = "commit_with_tail_downweight"
                 reasons.append("high_wind_shore_tail_preserved")
@@ -119,6 +157,11 @@ class WeatherDriftGateService:
             mean_compression_set=mean_comp,
             mean_uv_margin=mean_uv,
             tail_downweight_factor=tail_downweight,
+            native_valid_count=native_n,
+            borrowed_valid_count=borrowed_n,
+            native_quarantined_spikes=native_spike_count,
+            borrowed_quarantined_spikes=len(borrowed_quarantined),
+            native_quarantine_ratio=native_quarantine_ratio,
         )
         return GateVerdict(
             allow_commit=allow_commit,
@@ -129,4 +172,5 @@ class WeatherDriftGateService:
             quarantined_profiles=tuple(quarantined),
             preserved_tail_profiles=tuple(preserved_tail),
             reasons=tuple(reasons),
+            borrowed_quarantined_profiles=tuple(borrowed_quarantined),
         )

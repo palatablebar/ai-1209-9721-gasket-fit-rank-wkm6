@@ -13,6 +13,7 @@ class ChannelStats:
     stds: tuple[float, float, float, float]
     valid_count: int
     min_scale_floor: float
+    constant_channels: tuple[bool, bool, bool, bool] = (False, False, False, False)
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,9 @@ class NormalizedCandidate:
     fit_relevance: float
     mask: float
     is_padding: bool
+    slot_id: str = ""
+    origin_slot_id: str = ""
+    is_borrowed: bool = False
 
 
 @dataclass(frozen=True)

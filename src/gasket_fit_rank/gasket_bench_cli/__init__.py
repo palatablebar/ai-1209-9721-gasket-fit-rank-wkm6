@@ -6,6 +6,7 @@ from gasket_fit_rank.gasket_bench_cli.contracts import (
     FaultReplayReport,
     ParityModeResult,
     ParityReport,
+    ResourceGuardReport,
 )
 from gasket_fit_rank.gasket_bench_cli.service import GasketBenchService
 
@@ -16,4 +17,5 @@ __all__ = [
     "GasketBenchService",
     "ParityModeResult",
     "ParityReport",
+    "ResourceGuardReport",
 ]

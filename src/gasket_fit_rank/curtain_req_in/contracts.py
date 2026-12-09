@@ -19,6 +19,9 @@ class GasketCandidate:
     fit_relevance: float
     shard_id: str = "shard-0"
     is_padding: bool = False
+    slot_id: str = ""
+    origin_slot_id: str = ""
+    is_borrowed: bool = False
 
     def feature_tuple(self) -> tuple[float, float, float, float]:
         """Return raw four-dimensional gasket feature tuple."""

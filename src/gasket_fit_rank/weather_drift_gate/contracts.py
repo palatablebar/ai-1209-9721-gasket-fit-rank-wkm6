@@ -30,6 +30,11 @@ class DriftMetrics:
     mean_compression_set: float
     mean_uv_margin: float
     tail_downweight_factor: float
+    native_valid_count: int = 0
+    borrowed_valid_count: int = 0
+    native_quarantined_spikes: int = 0
+    borrowed_quarantined_spikes: int = 0
+    native_quarantine_ratio: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -44,3 +49,4 @@ class GateVerdict:
     quarantined_profiles: tuple[str, ...] = field(default_factory=tuple)
     preserved_tail_profiles: tuple[str, ...] = field(default_factory=tuple)
     reasons: tuple[str, ...] = field(default_factory=tuple)
+    borrowed_quarantined_profiles: tuple[str, ...] = field(default_factory=tuple)

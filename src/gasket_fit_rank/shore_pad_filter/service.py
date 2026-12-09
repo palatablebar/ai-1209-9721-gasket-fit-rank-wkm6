@@ -128,6 +128,7 @@ class ShorePadFilterService:
 
             means: list[float] = []
             stds: list[float] = []
+            constant_flags: list[bool] = []
             n_dec = Decimal(total_n)
             for idx in range(4):
                 mean_shifted = total_shifted_sum[idx] / n_dec
@@ -135,9 +136,9 @@ class ShorePadFilterService:
                 var = (total_shifted_sq[idx] / n_dec) - (mean_shifted * mean_shifted)
                 if var < Decimal(0):
                     var = Decimal(0)
-                std = var.sqrt()
-                if std < floor_dec:
-                    std = floor_dec
+                raw_std = var.sqrt()
+                constant_flags.append(raw_std < floor_dec)
+                std = floor_dec if raw_std < floor_dec else raw_std
                 means.append(float(mean_abs))
                 stds.append(float(std))
             return ChannelStats(
@@ -145,6 +146,12 @@ class ShorePadFilterService:
                 stds=(stds[0], stds[1], stds[2], stds[3]),
                 valid_count=total_n,
                 min_scale_floor=min_scale_floor,
+                constant_channels=(
+                    constant_flags[0],
+                    constant_flags[1],
+                    constant_flags[2],
+                    constant_flags[3],
+                ),
             )
 
     def normalize_slices(
@@ -220,6 +227,9 @@ class ShorePadFilterService:
                             fit_relevance=0.0,
                             mask=0.0,
                             is_padding=True,
+                            slot_id=getattr(cand, "slot_id", "") or "",
+                            origin_slot_id=getattr(cand, "origin_slot_id", "") or "",
+                            is_borrowed=False,
                         )
                     )
                 else:
@@ -242,6 +252,9 @@ class ShorePadFilterService:
                             fit_relevance=float(cand.fit_relevance),
                             mask=1.0,
                             is_padding=False,
+                            slot_id=getattr(cand, "slot_id", "") or "",
+                            origin_slot_id=getattr(cand, "origin_slot_id", "") or "",
+                            is_borrowed=bool(getattr(cand, "is_borrowed", False)),
                         )
                     )
             out_slices.append(
